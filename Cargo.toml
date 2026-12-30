@@ -1,0 +1,32 @@
+[package]
+name = "uni-t-multimeter-dashboard"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "A desktop measurement dashboard for UNI-T multimeters"
+repository = "https://github.com/markumina/uni-t-multimeter-dashboard"
+license = "MIT"
+default-run = "uni-t-multimeter-dashboard"
+
+[dependencies]
+eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit"] }
+egui_plot = "0.34.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+csv = "1"
+png = "0.18"
+time = { version = "0.3", features = ["formatting"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(not(any(target_os = "linux", target_os = "windows")))'.dependencies]
+hidapi = "2.6.7"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export CARGO_HOME="$project_dir/.tools/cargo"
+if [ -d "$project_dir/.tools/rustup/toolchains" ]; then
+    export RUSTUP_HOME="$project_dir/.tools/rustup"
+fi
+export CARGO_TARGET_DIR="$project_dir/target"
+export TMPDIR="$project_dir/.tools/tmp"
+export XDG_CACHE_HOME="$project_dir/.cache"
+export MESA_SHADER_CACHE_DIR="$project_dir/.cache/mesa"
+export PATH="$CARGO_HOME/bin:$PATH"
+mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
+cd "$project_dir"
+exec cargo "$@"
