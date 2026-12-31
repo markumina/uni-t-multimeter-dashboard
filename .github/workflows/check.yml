@@ -1,0 +1,44 @@
+name: Check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_HOME: ${{ github.workspace }}/.tools/cargo
+
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev dpkg-dev binutils jq desktop-file-utils
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --locked --release
+      - name: Build and inspect Ubuntu package
+        if: runner.os == 'Linux'
+        run: ./scripts/package-deb
+      - name: Test installation and removal
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./target/dist/*_amd64.deb
+          uni-t-multimeter-dashboard --help
+          sudo apt-get remove -y uni-t-multimeter-dashboard
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: ubuntu-amd64-package
+          path: target/dist/*
+          if-no-files-found: error

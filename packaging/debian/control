@@ -1,0 +1,13 @@
+Package: uni-t-multimeter-dashboard
+Version: @VERSION@-1
+Section: science
+Priority: optional
+Architecture: amd64
+Maintainer: markumina <9543757+markumina@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: @DEPENDS@
+Recommends: udev
+Homepage: https://github.com/markumina/uni-t-multimeter-dashboard
+Description: Desktop measurement dashboard for UNI-T multimeters
+ Live readings, charts, statistics, CSV recording and session replay
+ for supported UNI-T USB HID multimeters.

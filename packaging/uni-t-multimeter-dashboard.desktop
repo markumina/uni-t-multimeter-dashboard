@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=UNI-T Multimeter Dashboard
+Comment=Live measurements, trends, and recording
+Exec=uni-t-multimeter-dashboard
+Icon=uni-t-multimeter-dashboard
+Terminal=false
+Categories=Science;Electronics;
+Keywords=UNI-T;UT61B;multimeter;voltage;measurement;

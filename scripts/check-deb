@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$project_dir"
+export TMPDIR="$project_dir/.tools/tmp"
+mkdir -p "$TMPDIR"
+[ "$#" -eq 1 ] || { echo 'Usage: scripts/check-deb PACKAGE.deb' >&2; exit 2; }
+archive=$(realpath -- "$1")
+case "$archive" in
+    "$project_dir"/*) ;;
+    *) echo 'Package must be inside the project directory.' >&2; exit 2 ;;
+esac
+mkdir -p "$project_dir/target"
+work=$(mktemp -d "$project_dir/target/check-deb.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+dpkg-deb --raw-extract "$archive" "$work"
+package=uni-t-multimeter-dashboard
+[ "$(dpkg-deb --field "$archive" Package)" = "$package" ]
+[ "$(dpkg-deb --field "$archive" Architecture)" = amd64 ]
+[ -n "$(dpkg-deb --field "$archive" Depends)" ]
+desktop-file-validate "$work/usr/share/applications/$package.desktop"
+[ -s "$work/usr/share/icons/hicolor/scalable/apps/$package.svg" ]
+cmp packaging/70-uni-t-multimeter.rules "$work/usr/lib/udev/rules.d/70-uni-t-multimeter.rules"
+for script in postinst postrm; do
+    [ -x "$work/DEBIAN/$script" ]
+    sh -n "$work/DEBIAN/$script"
+done
+(cd "$work" && md5sum --quiet --check DEBIAN/md5sums)
+dpkg-deb --fsys-tarfile "$archive" | tar -tvf - | awk '{if ($2 != "root/root") exit 1}'
+"$work/usr/bin/$package" --help >/dev/null
+echo "Verified package metadata, contents, permissions, desktop entry and executable: $archive"
+dpkg-deb --field "$archive" Version Architecture Depends

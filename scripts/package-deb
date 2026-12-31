@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$project_dir"
+export TMPDIR="$project_dir/.tools/tmp"
+mkdir -p "$TMPDIR" "$project_dir/target/dist"
+
+build=true
+case "${1:-}" in
+    --no-build) build=false ;;
+    --help|-h)
+        echo 'Usage: scripts/package-deb [--no-build]'
+        echo 'Build an amd64 Debian package in target/dist. Run on Ubuntu 22.04 for the release baseline.'
+        exit 0 ;;
+    '') ;;
+    *) echo 'Usage: scripts/package-deb [--no-build]' >&2; exit 2 ;;
+esac
+[ "$#" -le 1 ] || { echo 'Too many arguments' >&2; exit 2; }
+for tool in dpkg-deb dpkg-shlibdeps dpkg-architecture readelf jq desktop-file-validate; do
+    command -v "$tool" >/dev/null || { echo "Missing build tool: $tool" >&2; exit 1; }
+done
+if [ "$(uname -s)" != Linux ] || [ "$(dpkg-architecture -qDEB_BUILD_ARCH)" != amd64 ] || [ "$(uname -m)" != x86_64 ]; then
+    echo 'This package currently supports native Linux amd64 builds only.' >&2
+    exit 1
+fi
+if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
+    echo 'Unset CARGO_BUILD_TARGET before building the Debian package.' >&2
+    exit 1
+fi
+
+if "$build"; then
+    ./scripts/cargo build --release --locked
+fi
+binary="$project_dir/target/release/uni-t-multimeter-dashboard"
+[ -x "$binary" ] || { echo "Release executable missing: $binary" >&2; exit 1; }
+LC_ALL=C readelf -h "$binary" | grep -q 'Machine:.*Advanced Micro Devices X86-64' || {
+    echo 'The release executable is not an amd64 ELF binary.' >&2; exit 1;
+}
+
+work=$(mktemp -d "$project_dir/target/package-deb.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+./scripts/cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu > "$work/metadata.json"
+version=$(jq -er '.resolve.root as $root | .packages[] | select(.id == $root) | .version' "$work/metadata.json")
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Debian releases require a plain major.minor.patch Cargo version.' >&2; exit 1; }
+package=uni-t-multimeter-dashboard
+stage="$work/debian/$package"
+doc="$stage/usr/share/doc/$package"
+mkdir -p "$stage/DEBIAN"
+install -Dm755 "$binary" "$stage/usr/bin/$package"
+install -Dm644 "packaging/$package.desktop" "$stage/usr/share/applications/$package.desktop"
+install -Dm644 "assets/$package.svg" "$stage/usr/share/icons/hicolor/scalable/apps/$package.svg"
+install -Dm644 packaging/70-uni-t-multimeter.rules "$stage/usr/lib/udev/rules.d/70-uni-t-multimeter.rules"
+install -Dm644 packaging/debian/copyright "$doc/copyright"
+install -Dm644 README.md "$doc/README.md"
+for file in docs/*.md docs/*.png; do
+    [ -f "$file" ] && install -Dm644 "$file" "$doc/$file"
+done
+desktop-file-validate "$stage/usr/share/applications/$package.desktop"
+
+mkdir -p "$doc/third-party"
+jq -r '.resolve.nodes | map(.id)' "$work/metadata.json" > "$work/nodes.json"
+jq -r --slurpfile nodes "$work/nodes.json" '.packages[] | .id as $id | select(.source != null and ($nodes[0] | index($id))) | [.name, .version, (.license // "See upstream license"), .manifest_path] | @tsv' "$work/metadata.json" > "$work/dependencies.tsv"
+printf 'Package\tVersion\tLicense\n' > "$doc/third-party/packages.tsv"
+while IFS=$'\t' read -r name dependency_version license manifest; do
+    printf '%s\t%s\t%s\n' "$name" "$dependency_version" "$license" >> "$doc/third-party/packages.tsv"
+    crate_dir=$(dirname -- "$manifest")
+    while IFS= read -r -d '' notice; do
+        relative=${notice#"$crate_dir"/}
+        install -Dm644 "$notice" "$doc/third-party/$name-$dependency_version/$relative"
+    done < <(find "$crate_dir" -type f \( -iname '*license*' -o -iname '*licence*' -o -iname '*copyright*' -o -iname '*notice*' -o -iname 'OFL*' \) -print0)
+done < "$work/dependencies.tsv"
+
+mkdir -p "$work/debian"
+cat > "$work/debian/control" <<EOF
+Source: $package
+Section: science
+Priority: optional
+Maintainer: markumina <9543757+markumina@users.noreply.github.com>
+
+Package: $package
+Architecture: amd64
+Description: Desktop measurement dashboard for UNI-T multimeters
+EOF
+linked=$(cd "$work" && dpkg-shlibdeps -O -e"debian/$package/usr/bin/$package")
+linked=${linked#shlibs:Depends=}
+[ -n "$linked" ] || { echo 'Shared library dependency detection returned no dependencies.' >&2; exit 1; }
+# These libraries are loaded at runtime and are absent from the ELF dependency table.
+runtime='libegl1, libgl1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1'
+install -m755 packaging/debian/postinst packaging/debian/postrm "$stage/DEBIAN/"
+release_epoch=${SOURCE_DATE_EPOCH:-$(date +%s)}
+release_date=$(LC_ALL=C date -u -d "@$release_epoch" '+%a, %d %b %Y %H:%M:%S +0000')
+cat <<EOF | gzip -n -9 > "$doc/changelog.Debian.gz"
+$package ($version-1) unstable; urgency=medium
+
+  * Package upstream version $version.
+
+ -- markumina <9543757+markumina@users.noreply.github.com>  $release_date
+EOF
+size=$(du -sk "$stage/usr" | cut -f1)
+sed -e "s|@VERSION@|$version|g" -e "s|@SIZE@|$size|g" -e "s|@DEPENDS@|$linked, $runtime|g" packaging/debian/control > "$stage/DEBIAN/control"
+(cd "$stage" && find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum) > "$stage/DEBIAN/md5sums"
+if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+    find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+fi
+output="$project_dir/target/dist/${package}_${version}-1_amd64.deb"
+dpkg-deb --root-owner-group -Zxz --build "$stage" "$output"
+./scripts/check-deb "$output"
+(cd "$project_dir/target/dist" && sha256sum "$(basename -- "$output")" > SHA256SUMS)
